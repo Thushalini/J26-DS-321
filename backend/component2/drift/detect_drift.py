@@ -126,6 +126,17 @@ def planned_names(dim, planned):
         return {normalise_target(planned)}
     return set(find_mentions(planned)[dim])
 
+
+def off_plan_terms(dim, planned, seen: Counter):
+    """{term: count} of the mentioned terms that are NOT the plan.
+    On plan = same short name, OR close enough in meaning (MiniLM)."""
+    terms = list(seen)
+    vectors = embed([planned] + terms)
+    sims = vectors[1:] @ vectors[0]                    # cosine similarity (vectors are normalised)
+    known = planned_names(dim, planned)
+    return {t: seen[t] for t, s in zip(terms, sims) if t not in known and s < MATCH_AT}
+
+
 def score_dimension(dim, planned, seen: Counter):
     """Returns (drift_score, severity, top_seen_term, explanation)."""
     if not planned:
@@ -133,13 +144,8 @@ def score_dimension(dim, planned, seen: Counter):
     if not seen:
         return None, "no_evidence", None, f"Nothing mentioned about it in this window (plan: {planned})."
 
-    terms = list(seen)
-    vectors = embed([planned] + terms)
-    sims = vectors[1:] @ vectors[0]                    # cosine similarity (vectors are normalised)
     total = sum(seen.values())
-    known = planned_names(dim, planned)
-    # on plan = same short name, OR close enough in meaning (MiniLM)
-    off_plan = {t: seen[t] for t, s in zip(terms, sims) if t not in known and s < MATCH_AT}
+    off_plan = off_plan_terms(dim, planned, seen)
     score = round(sum(off_plan.values()) / total, 3)
     sev = severity_of(score)
     top = seen.most_common(1)[0][0]

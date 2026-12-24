@@ -67,18 +67,19 @@ def get_embeddings(conn):
 SOURCES = ("commit", "notebook_cell", "chat")
 
 
+def structure_row(source, cell_type, text):
+    """One item's extra signals: source, markdown or not, very short or not, keyword-clue counts."""
+    source = as_trained(source)
+    hits = [sum(1 for p in pats if p.search(text)) for pats in PATTERNS.values()]
+    return [source == s for s in SOURCES] + [cell_type == "markdown", len(text) < 40] + hits
+
+
 def structure_features(conn, ids):
     """Small extra signals the text embedding cannot see well:
     where the text came from, whether a notebook cell is markdown, and the keyword-clue counts."""
     info = {aid: (source, json.loads(meta or "{}").get("cell_type"), text)
             for aid, source, meta, text in conn.execute("SELECT activity_id, source, meta, text FROM activities").fetchall()}
-    rows = []
-    for aid in ids:
-        source, cell_type, text = info[aid]
-        source = as_trained(source)
-        hits = [sum(1 for p in pats if p.search(text)) for pats in PATTERNS.values()]
-        rows.append([source == s for s in SOURCES] + [cell_type == "markdown", len(text) < 40] + hits)
-    return np.array(rows, dtype=float)
+    return np.array([structure_row(*info[aid]) for aid in ids], dtype=float)
 
 
 def make_classifier():

@@ -31,7 +31,7 @@ LABEL_TO_STAGE = {
     "data cleaning": "data_cleaning", "eda": "eda", "exploratory data analysis": "eda",
     "feature engineering": "feature_engineering", "model development": "model_development",
     "model evaluation": "model_evaluation", "deployment / mlops": "deployment_mlops",
-    "deployment": "deployment_mlops", "documentation": "documentation",
+    "deployment": "deployment_mlops", "mlops": "deployment_mlops", "documentation": "documentation",
 }
 
 

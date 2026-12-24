@@ -54,6 +54,43 @@ CREATE TABLE IF NOT EXISTS role_trends (
     PRIMARY KEY (team_id, member_id, week)
 );
 
+CREATE TABLE IF NOT EXISTS decision_extractions (
+    activity_id TEXT NOT NULL,
+    extractor   TEXT NOT NULL,
+    dimension   TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    raw         TEXT,
+    line_no     INTEGER,
+    confidence  REAL,
+    evidence    TEXT,
+    n           INTEGER,
+    PRIMARY KEY (activity_id, extractor, dimension, value)
+);
+
+CREATE TABLE IF NOT EXISTS decision_runs (
+    activity_id TEXT NOT NULL,
+    extractor   TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    PRIMARY KEY (activity_id, extractor)
+);
+
+CREATE TABLE IF NOT EXISTS extraction_gold_items (
+    activity_id TEXT PRIMARY KEY,
+    item_no     INTEGER NOT NULL,
+    team_id     TEXT NOT NULL,
+    stratum     TEXT NOT NULL,
+    weight      REAL NOT NULL,
+    overlap     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS extraction_labels (
+    activity_id TEXT NOT NULL,
+    rater       TEXT NOT NULL,
+    dimension   TEXT NOT NULL,
+    vals        TEXT NOT NULL,
+    PRIMARY KEY (activity_id, rater, dimension)
+);
+
 """
 
 _warned_sqlite = False          # print the "using SQLite" note only once per run
@@ -71,7 +108,7 @@ class Connection:
                              "(leave it empty to use the local SQLite file).")
         if self.is_postgres:
             import psycopg                      # pip install "psycopg[binary]"
-            self.raw = psycopg.connect(url, connect_timeout=50)
+            self.raw = psycopg.connect(url, connect_timeout=50, prepare_threshold=None)
         else:
             global _warned_sqlite
             if not _warned_sqlite:
@@ -168,3 +205,56 @@ def save_roles(conn, rows):
           r["dominant_stage"]) for r in rows],
     )
     conn.commit()
+
+
+def save_decisions(conn, extractor, results, chunk=500):
+    """Part A: what an extractor found in each activity (target / algorithm / metric).
+    results: [(activity_id, status, [{"field", "value", "raw", "line", "confidence", "evidence", "count"}, ...])].
+    An activity with no decisions still gets its status row, so "ran, found nothing" differs from "never ran".
+    Re-running replaces that extractor's earlier rows for those activities."""
+    for i in range(0, len(results), chunk):
+        part = results[i:i + chunk]
+        conn.executemany("DELETE FROM decision_extractions WHERE activity_id = ? AND extractor = ?",
+                         [(aid, extractor) for aid, _, _ in part])
+        conn.executemany(
+            "INSERT INTO decision_runs VALUES (?, ?, ?) ON CONFLICT (activity_id, extractor) "
+            "DO UPDATE SET status = excluded.status",
+            [(aid, extractor, status) for aid, status, _ in part])
+        conn.executemany(
+            "INSERT INTO decision_extractions (activity_id, extractor, dimension, value, raw, line_no, confidence, "
+            "evidence, n) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (activity_id, extractor, dimension, value) "
+            "DO UPDATE SET raw = excluded.raw, line_no = excluded.line_no, confidence = excluded.confidence, "
+            "evidence = excluded.evidence, n = excluded.n",
+            [(aid, extractor, d["field"], d["value"], d.get("raw"), d.get("line"), d.get("confidence"),
+              d.get("evidence"), d.get("count", 1)) for aid, _, ds in part for d in ds])
+        conn.commit()
+
+
+def save_gold_items(conn, items):
+    """The extractor gold sample (extractor_gold.py make): replaces any earlier sample.
+    items: [{"activity_id", "item_no", "team_id", "stratum", "weight", "overlap"}]"""
+    conn.execute("DELETE FROM extraction_gold_items")
+    conn.executemany("INSERT INTO extraction_gold_items VALUES (?, ?, ?, ?, ?, ?)",
+                     [(i["activity_id"], i["item_no"], i["team_id"], i["stratum"], i["weight"], int(i["overlap"]))
+                      for i in items])
+    conn.commit()
+
+
+def save_extraction_labels(conn, rater, labels):
+    """Human labels for the extractor gold set. rater: rater1 | rater2 | gold.
+    labels: {activity_id: {dimension: set of values}}; an empty set = "the rater found none" (stored as []).
+    Replaces everything saved earlier for that rater."""
+    conn.execute("DELETE FROM extraction_labels WHERE rater = ?", (rater,))
+    conn.executemany("INSERT INTO extraction_labels VALUES (?, ?, ?, ?)",
+                     [(aid, rater, dim, json.dumps(sorted(values)))
+                      for aid, fields in labels.items() for dim, values in fields.items()])
+    conn.commit()
+
+
+def load_extraction_labels(conn, rater):
+    """-> {activity_id: {dimension: frozenset}} as saved by save_extraction_labels."""
+    out = {}
+    for aid, dim, vals in conn.execute("SELECT activity_id, dimension, vals FROM extraction_labels WHERE rater = ?",
+                                       (rater,)).fetchall():
+        out.setdefault(aid, {})[dim] = frozenset(json.loads(vals))
+    return out

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from component2.config import STAGES
 
-CONTRACT_VERSION = "1.2"        # 1.1 added data_status, 1.2 drift.parts (1.0 fields are unchanged)
+CONTRACT_VERSION = "1.3"        # 1.1 added data_status, 1.2 drift.parts, 1.3 blueprint v2 (api/blueprint.py); 1.0 fields unchanged
 
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SOURCES = {"commit", "notebook_cell", "code_change", "chat"}

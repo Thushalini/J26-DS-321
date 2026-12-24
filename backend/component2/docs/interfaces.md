@@ -1,7 +1,7 @@
 # Component 2 — Interface specification
 
 **Component 2: DS Behavioural Modelling & Contribution Analytics** · owner: Thushalini Peranantham
-Contract version **1.2** (`component2/api/contract.py`) · tests: `backend/tests/component2/test_c2_interfaces.py`
+Contract version **1.3** (`component2/api/contract.py`) · tests: `backend/tests/component2/test_c2_interfaces.py`
 
 ```
  INPUTS                                   COMPONENT 2                         OUTPUTS
@@ -80,6 +80,27 @@ From C1, only fields with status `known` or `confirmed` count as the plan.
 - `ignore`: a folder, a file, or a pattern (`*` also matches `/`). Use it for code that only *lists*
   algorithm / metric names. A commit that touched only ignored files is skipped.
 - No `parts` = one plan for the whole repo, exactly as in 1.1.
+
+**Blueprint v2** (1.3, `component2/api/blueprint.py`, Part A): optional extra fields for plan-vs-code drift.
+All are optional; anything invalid is dropped, never guessed (`python -m component2.api.blueprint FILE.json`
+prints the cleaned blueprint and why something was dropped). Blueprint **files** only for now: the app's
+`blueprints` table and the PUT endpoint do not store them yet.
+
+```json
+{"target": "churned", "algorithms": ["LogisticRegression", "XGBoost"], "metric": "f1_macro",
+ "problem_type": "binary_classification", "validation": "stratified_5fold + 20% holdout",
+ "datasets": ["telco_churn.csv"], "components": ["cleaning", "eda", "model", "api"],
+ "start": "2026-10-01", "milestones": {"eda_done": 4, "model_v1": "2026-11-26"},
+ "versions": [{"effective_from": "2026-11-20", "reason": "class imbalance", "metric": "roc auc"}]}
+```
+
+- `algorithms` lists every planned model; the single `algorithm` still works (= a list of one).
+- `validation` is text or `{"folds", "holdout" (0-1 or %), "stratified"}`; folds and holdout are read from the text.
+- `milestones`: a number is a week counted from `start` and ends 7 x n days after it; a date is used as given.
+- `versions` are **approved** changes, oldest first. A change listed here is a pivot, not drift. Each version
+  sets only the fields it changes; `plan_at(blueprint, ts)` gives the plan in force at a time,
+  `pivots(blueprint)` lists the real changes. `parts` are not versioned yet.
+- `stage_owners` from the research plan is left out on purpose (C2 stores anonymised member ids only).
 
 ## 3. Outputs (produced data and format)
 
@@ -184,3 +205,5 @@ python -m component3.collector.drift_reader --team <team_id>
 - 1.1 (2026-10-21): added `data_status`; summary for a chat-only team is `404` instead of `null`.
 - 1.2 (2026-10-21): multi-model projects: blueprint `parts` / `ignore`, `drift.parts`, `dimensions[].part`.
   New algorithm names `isolation forest`, `stacking`; `f1_macro` / `f1_weighted` count as F1.
+- 1.3 (2026-12-18): blueprint v2 input fields (`problem_type`, `algorithms`, `validation`, `datasets`, `components`,
+  `start`, `milestones`, `versions`). Outputs are unchanged.

@@ -16,6 +16,7 @@ __pycache__/
 .ipynb_checkpoints/
 backend/.env
 backend/component2/data/
+backend/component2/docs
 backend/component4/data/marks/
 backend/component4/data/*
 backend/component4/models/*
