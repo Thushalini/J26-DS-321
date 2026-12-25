@@ -71,16 +71,36 @@ def extract_code_added(repo_path):
     return added
 
 
+def extract_stats(repo_path):
+    """sha -> (files changed, insertions, deletions), from one git call for the whole history.
+    Same numbers as GitPython's commit.stats (a merge is compared with its first parent), which starts git per commit."""
+    out = subprocess.run(["git", "-C", str(repo_path), "-c", "log.showRoot=true", "log", "--numstat", "--no-renames",
+                          "--diff-merges=first-parent", "--format=\x1e%H"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    stats = {}
+    for record in out.split("\x1e")[1:]:
+        sha, _, body = record.partition("\n")
+        rows = [line.split("\t", 2) for line in body.split("\n") if line.count("\t") >= 2]
+        added, removed = (sum(int(r[i]) for r in rows if r[i] != "-") for i in (0, 1))       # "-" = binary file
+        stats[sha] = ([r[2] for r in rows], added, removed)
+    return stats
+
+
 def extract_commits(repo_path):
     code_added = extract_code_added(repo_path)
+    all_stats = extract_stats(repo_path)
     repo = git.Repo(repo_path)
     commits = []
     for commit in repo.iter_commits():
-        try:
-            stats = commit.stats.total
-            files_changed = list(commit.stats.files.keys())
-        except Exception:
-            stats, files_changed = {}, []
+        if commit.hexsha in all_stats:
+            files_changed, insertions, deletions = all_stats[commit.hexsha]
+        else:                                   # git too old for --diff-merges (before 2.31): ask commit by commit
+            try:
+                stats = commit.stats
+                files_changed = list(stats.files.keys())
+                insertions, deletions = stats.total["insertions"], stats.total["deletions"]
+            except Exception:
+                files_changed, insertions, deletions = [], 0, 0
         commits.append({
             "sha": commit.hexsha,
             "author_name": commit.author.name,
@@ -88,8 +108,8 @@ def extract_commits(repo_path):
             "timestamp": commit.committed_datetime.isoformat(),
             "message": commit.message.strip(),
             "files_changed": files_changed,
-            "insertions": stats.get("insertions", 0),
-            "deletions": stats.get("deletions", 0),
+            "insertions": insertions,
+            "deletions": deletions,
             "code_added": code_added.get(commit.hexsha, {}),
         })
     repo.close()  # release file handles so Windows can delete the clone

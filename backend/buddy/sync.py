@@ -9,12 +9,17 @@
 
 Steps: clone -> extract commits + notebook cells -> load as activities -> classify
 (keyword baseline + trained MiniLM model) -> drift vs blueprint -> weekly roles.
+
+The database is remote (about 0.1 s per call), so nothing here may run one query per activity. Activities that did
+not change since the last sync are not saved or classified again.
 """
+import hashlib
 import json
 import os
 import re
 import tempfile
 import traceback
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -22,13 +27,14 @@ import numpy as np
 from component2.anonymise import MemberResolver, make_code
 from component2.api.contract import clean_plan
 from component2.api.service import _labels_for_team
+from component2.classify import keyword_baseline
 from component2.classify.keyword_baseline import classify
 from component2.collect.extract_repos import clone_repo, extract_commits, extract_notebooks, force_delete, save_json
 from component2.config import MODEL_DIR
 from component2.db import connect, save_activities, save_drift, save_labels, save_roles
 from component2.load_github import is_noise, load_code_changes, load_commits, load_notebooks
 
-from buddy.store import now, one_as_dict, rows_as_dicts
+from buddy.store import TS_FORMAT, now, one_as_dict, rows_as_dicts
 
 GITHUB_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+?(\.git)?/?$")
 STALE_AFTER_MINUTES = 30            # a "running" sync older than this is treated as crashed
@@ -88,6 +94,11 @@ def _safe(msg):
     return msg.replace(token, "***") if token else msg
 
 
+def is_stale(started):
+    """True if a sync that says "running" can't be: it stopped without saying so (e.g. the server restarted)."""
+    return not started or datetime.utcnow() - datetime.strptime(started, TS_FORMAT) >= timedelta(minutes=STALE_AFTER_MINUTES)
+
+
 def set_status(conn, team_id, status, message, finished=False):
     if finished:
         conn.execute("UPDATE teams SET sync_status = ?, sync_message = ?, last_synced = ? WHERE team_id = ?",
@@ -127,43 +138,82 @@ def load_repo_activities(conn, team_id, repo_url):
                                                "email": c["author_email"], "commits": 0})
                 a["commits"] += 1
 
-    # Replace the team's previous repo snapshot (cells can move / disappear between syncs); chat is kept
-    old = [aid for (aid,) in conn.execute("SELECT activity_id FROM activities WHERE team_id = ? "
-                                          "AND source != 'chat'", (team_id,)).fetchall()]
-    for aid in old:
-        conn.execute("DELETE FROM stage_labels WHERE activity_id = ?", (aid,))
-    conn.execute("DELETE FROM activities WHERE team_id = ? AND source != 'chat'", (team_id,))
-    conn.commit()
-    save_activities(conn, commit_rows + cell_rows + code_rows)
+    replace_repo_activities(conn, team_id, commit_rows + cell_rows + code_rows)
     conn.execute("UPDATE teams SET unlinked_authors = ? WHERE team_id = ?",
                  (json.dumps(sorted(unlinked.values(), key=lambda a: -a["commits"])), team_id))
     conn.commit()
     return len(commit_rows), len(cell_rows), len(code_rows)
 
 
+def replace_repo_activities(conn, team_id, rows):
+    """Makes the saved repo activities equal to rows (cells can move / disappear between syncs); chat is kept.
+    Only differences are written. A label is dropped only if what it was based on (source, text, cell type) changed."""
+    old = {aid: (source, member, ts, text, json.loads(meta or "{}")) for aid, source, member, ts, text, meta in conn.execute(
+        "SELECT activity_id, source, member_id, ts, text, meta FROM activities WHERE team_id = ? AND source != 'chat'",
+        (team_id,)).fetchall()}
+    new = {r["activity_id"]: r for r in rows}
+
+    def label_basis(source, text, meta):
+        return source, text, meta.get("cell_type")
+    gone = [(aid,) for aid in old if aid not in new]
+    relabel = [(aid,) for aid, (source, _, _, text, meta) in old.items() if aid in new and
+               label_basis(source, text, meta) != label_basis(new[aid]["source"], new[aid]["text"], new[aid]["meta"])]
+    changed = [r for aid, r in new.items() if old.get(aid) != (r["source"], r["member_id"], r["ts"], r["text"], r["meta"])]
+    if gone or relabel:
+        conn.executemany("DELETE FROM stage_labels WHERE activity_id = ?", gone + relabel)
+    if gone:
+        conn.executemany("DELETE FROM activities WHERE activity_id = ?", gone)
+    if changed:
+        save_activities(conn, changed)
+    conn.commit()
+
+
+def label_version(model_file):
+    """Changes when the trained model or the code that makes the labels changes: every label is then made again."""
+    folder = Path(keyword_baseline.__file__).parent
+    digest = hashlib.sha256()
+    for path in (folder / "keyword_baseline.py", folder / "train_model.py", folder.parent / "embedder.py"):
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))         # same version on Windows and Linux
+    digest.update(model_file.read_bytes() if model_file.exists() else b"no model")
+    return digest.hexdigest()
+
+
 def label_team(conn, team_id):
-    """Keyword baseline for every activity, then the trained Step 2d model if it exists."""
+    """Keyword baseline, then the trained Step 2d model if it exists, for every activity that has no
+    up-to-date label yet. Returns False if there is no trained model (or nothing to label)."""
     rows = conn.execute("SELECT activity_id, source, text, meta FROM activities WHERE team_id = ? "
                         "ORDER BY activity_id", (team_id,)).fetchall()
     if not rows:
         return False
-    save_labels(conn, "baseline", [(aid, *classify(text, json.loads(meta or "{}").get("cell_type")))
-                                   for aid, _, text, meta in rows])
     model_file = MODEL_DIR / "stage_classifier.joblib"
-    if not model_file.exists():
-        return False
-    import joblib
-    from component2.classify.train_model import model_input, structure_features
-    from component2.embedder import embed
+    has_model, version = model_file.exists(), label_version(model_file)
+    saved = conn.execute("SELECT version FROM label_versions WHERE team_id = ?", (team_id,)).fetchone()
+    if saved and saved[0] == version:
+        have = set(conn.execute("SELECT l.activity_id, l.labeller FROM stage_labels l JOIN activities a "
+                                "ON a.activity_id = l.activity_id WHERE a.team_id = ?", (team_id,)).fetchall())
+        needed = ("baseline", "model") if has_model else ("baseline",)
+        rows = [r for r in rows if any((r[0], labeller) not in have for labeller in needed)]
+    elif not has_model:                          # labels of a model that is no longer here would win over the new ones
+        conn.executemany("DELETE FROM stage_labels WHERE activity_id = ? AND labeller = 'model'", [(r[0],) for r in rows])
+    if rows:
+        cell_types = [json.loads(meta or "{}").get("cell_type") for _, _, _, meta in rows]
+        save_labels(conn, "baseline", [(r[0], *classify(r[2], cell_type)) for r, cell_type in zip(rows, cell_types)])
+        if has_model:
+            import joblib
+            from component2.classify.train_model import model_input, structure_row
+            from component2.embedder import embed
 
-    ids = [r[0] for r in rows]
-    vectors = embed([model_input(source, text) for _, source, text, _ in rows])
-    X = np.hstack([vectors, structure_features(conn, ids)])
-    clf = joblib.load(model_file)
-    probs = clf.predict_proba(X)
-    stages = clf.classes_[probs.argmax(axis=1)]
-    save_labels(conn, "model", [(ids[n], stages[n], round(float(probs[n].max()), 3)) for n in range(len(ids))])
-    return True
+            vectors = embed([model_input(source, text) for _, source, text, _ in rows])
+            extra = np.array([structure_row(r[1], cell_type, r[2]) for r, cell_type in zip(rows, cell_types)], dtype=float)
+            clf = joblib.load(model_file)
+            probs = clf.predict_proba(np.hstack([vectors, extra]))
+            stages = clf.classes_[probs.argmax(axis=1)]
+            save_labels(conn, "model", [(r[0], stages[n], round(float(probs[n].max()), 3)) for n, r in enumerate(rows)])
+    # Written last: a sync that stops halfway makes the labels again next time
+    conn.execute("INSERT INTO label_versions (team_id, version) VALUES (?, ?) "
+                 "ON CONFLICT (team_id) DO UPDATE SET version = excluded.version", (team_id, version))
+    conn.commit()
+    return has_model
 
 
 def blueprint_plan(conn, team_id):

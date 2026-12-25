@@ -486,8 +486,10 @@ def link_author(team_id: str, body: LinkAuthor, user=Depends(current_user), conn
 def _sync_status(conn, team_id):
     t = one_as_dict(conn.execute("SELECT sync_status, sync_message, sync_started, last_synced FROM teams "
                                  "WHERE team_id = ?", (team_id,)))
-    return {"status": t["sync_status"] or "idle", "message": t["sync_message"],
-            "started": t["sync_started"], "last_synced": t["last_synced"]}
+    status, message = t["sync_status"] or "idle", t["sync_message"]
+    if status == "running" and sync.is_stale(t["sync_started"]):      # otherwise the page waits for it forever
+        status, message = "error", "The sync stopped before it finished. Press Sync now to try again."
+    return {"status": status, "message": message, "started": t["sync_started"], "last_synced": t["last_synced"]}
 
 
 @router.post("/teams/{team_id}/sync")
@@ -495,11 +497,8 @@ def start_sync(team_id: str, background: BackgroundTasks, user=Depends(current_u
     t, my_role = team_access(conn, user, team_id)
     require_live(t, "sync it")
     require(my_role, ("lead", "member", "supervisor"), "sync the team")
-    status = _sync_status(conn, team_id)
-    if status["status"] == "running" and status["started"]:
-        started = datetime.strptime(status["started"], TS_FORMAT)
-        if datetime.utcnow() - started < timedelta(minutes=sync.STALE_AFTER_MINUTES):
-            raise HTTPException(409, "A sync is already running for this team.")
+    if _sync_status(conn, team_id)["status"] == "running":
+        raise HTTPException(409, "A sync is already running for this team.")
     conn.execute("UPDATE teams SET sync_status = 'running', sync_message = 'Starting...', sync_started = ? "
                  "WHERE team_id = ?", (now(), team_id))
     conn.commit()
