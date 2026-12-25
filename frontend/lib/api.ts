@@ -86,6 +86,7 @@ export interface Team {
   activities?: number
   members?: number
   drift_severity?: string
+  drift_state?: string | null        // null: last synced before drift states were added
   supervision_status?: SupervisionStatus | null
   archived?: boolean
 }

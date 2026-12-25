@@ -1,5 +1,5 @@
 // Turns API data into Plotly chart settings. No React here, so it is easy to test.
-import type { Member, Severity, WindowMember } from "./types";
+import type { DriftState, Member, Severity, WindowMember } from "./types";
 
 export const STAGES = [
   "data_cleaning", "eda", "feature_engineering", "model_development",
@@ -43,6 +43,14 @@ export const SEVERITY_STYLE: Record<Severity, { color: string; icon: string; lab
   no_plan: { color: "#8a8983", icon: "–", label: "No plan" },
   no_evidence: { color: "#8a8983", icon: "?", label: "No recent evidence" },
   unknown: { color: "#8a8983", icon: "?", label: "Unknown" },
+};
+
+export const STATE_STYLE: Record<DriftState, { color: string; icon: string; label: string }> = {
+  followed: { color: "#0ca30c", icon: "✓", label: "Followed" },
+  extended: { color: "#0ca30c", icon: "+", label: "Extended" },
+  replaced: { color: "#d03b3b", icon: "▲", label: "Replaced" },
+  no_plan: SEVERITY_STYLE.no_plan,
+  no_evidence: { color: "#8a8983", icon: "?", label: "Not enough evidence" },
 };
 
 function baseLayout(mode: Mode) {

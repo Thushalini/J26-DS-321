@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS drift_results (
     drift_score REAL,
     severity    TEXT NOT NULL,
     explanation TEXT,
+    state       TEXT,
+    departed_at TEXT,
+    state_reason TEXT,
     PRIMARY KEY (team_id, window_end, dimension)
 );
 
@@ -53,6 +56,34 @@ CREATE TABLE IF NOT EXISTS role_trends (
     dominant_stage TEXT,
     PRIMARY KEY (team_id, member_id, week)
 );
+
+CREATE TABLE IF NOT EXISTS stage_task_marks (
+    team_id   TEXT NOT NULL,
+    task_id   TEXT NOT NULL,
+    mark      TEXT NOT NULL,
+    marked_by TEXT,
+    marked_at TEXT NOT NULL,
+    PRIMARY KEY (team_id, task_id)
+);
+
+CREATE TABLE IF NOT EXISTS label_versions (
+    team_id TEXT PRIMARY KEY,
+    version TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stage_custom_tasks (
+    task_id    TEXT PRIMARY KEY,
+    team_id    TEXT NOT NULL,
+    stage      TEXT NOT NULL,
+    label      TEXT NOT NULL,
+    done       INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_by TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_stage_custom_tasks_team ON stage_custom_tasks (team_id);
 
 CREATE TABLE IF NOT EXISTS decision_extractions (
     activity_id TEXT NOT NULL,
@@ -140,6 +171,19 @@ class Connection:
         self.raw.close()
 
 
+ADDED_COLUMNS = {"drift_results": ("state", "departed_at", "state_reason")}      # added after the table was first created
+
+
+def _add_missing_columns(conn):
+    """CREATE TABLE IF NOT EXISTS leaves an older table as it is, so newer columns are added here."""
+    for table, columns in ADDED_COLUMNS.items():
+        have = {c[0] for c in conn.execute(f"SELECT * FROM {table} LIMIT 0").description}
+        for column in columns:
+            if column not in have:
+                guard = "IF NOT EXISTS " if conn.is_postgres else ""       # SQLite has no such option
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {guard}{column} TEXT")
+
+
 def connect(create_tables=True):
     """create_tables=False skips the CREATE TABLE step (faster for the API, tables already exist)."""
     conn = Connection()
@@ -147,6 +191,7 @@ def connect(create_tables=True):
         for statement in SCHEMA.split(";"):
             if statement.strip():
                 conn.execute(statement)
+        _add_missing_columns(conn)
         conn.commit()
     return conn
 
@@ -185,13 +230,15 @@ def save_labels(conn, labeller, labels):
 def save_drift(conn, results):
     """results: list of dicts from detect_drift. Re-running replaces old results."""
     conn.executemany(
-        "INSERT INTO drift_results VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "INSERT INTO drift_results (team_id, window_end, dimension, planned, seen_top, drift_score, severity, "
+        "explanation, state, departed_at, state_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (team_id, window_end, dimension) DO UPDATE "
         "SET planned = excluded.planned, seen_top = excluded.seen_top, "
         "drift_score = excluded.drift_score, severity = excluded.severity, "
-        "explanation = excluded.explanation",
-        [(r["team_id"], r["window_end"], r["dimension"], r["planned"], r["seen_top"],
-          r["drift_score"], r["severity"], r["explanation"]) for r in results],
+        "explanation = excluded.explanation, state = excluded.state, departed_at = excluded.departed_at, "
+        "state_reason = excluded.state_reason",
+        [(r["team_id"], r["window_end"], r["dimension"], r["planned"], r["seen_top"], r["drift_score"],
+          r["severity"], r["explanation"], r.get("state"), r.get("departed_at"), r.get("state_reason")) for r in results],
     )
     conn.commit()
 

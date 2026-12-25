@@ -11,12 +11,14 @@ from datetime import datetime, timedelta, timezone
 
 from component2.config import STAGES
 
-CONTRACT_VERSION = "1.3"        # 1.1 added data_status, 1.2 drift.parts, 1.3 blueprint v2 (api/blueprint.py); 1.0 fields unchanged
+CONTRACT_VERSION = "1.4"        # 1.1 added data_status, 1.2 drift.parts, 1.3 blueprint v2 (api/blueprint.py),
+                                # 1.4 drift state, departed_at, state_reason, overall_state; 1.0 fields unchanged
 
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SOURCES = {"commit", "notebook_cell", "code_change", "chat"}
 DIMENSIONS = ("target", "algorithm", "metric")
 SEVERITIES = {"none", "minor", "moderate", "significant", "no_plan", "no_evidence"}
+DRIFT_STATES = {"followed", "extended", "replaced", "no_evidence", "no_plan"}
 OVERALL_SEVERITIES = {"none", "minor", "moderate", "significant", "unknown"}
 
 STALE_AFTER_DAYS = 14           # no new activity for 2 weeks -> the summary is marked "stale"
@@ -184,12 +186,18 @@ def check_summary(payload):
     drift = payload["drift"] or {}
     if drift.get("overall_severity") not in OVERALL_SEVERITIES:
         problems.append(f"drift.overall_severity '{drift.get('overall_severity')}' is not allowed")
+    if drift.get("overall_state") is not None and drift["overall_state"] not in DRIFT_STATES:
+        problems.append(f"drift.overall_state '{drift['overall_state']}' is not allowed")
     part_dims = [d for p in drift.get("parts", []) for d in p.get("dimensions", [])]
     for d in drift.get("dimensions", []) + part_dims:
         if d.get("dimension") not in DIMENSIONS:
             problems.append(f"unknown drift dimension '{d.get('dimension')}'")
         if d.get("severity") not in SEVERITIES:
             problems.append(f"drift severity '{d.get('severity')}' is not allowed")
+        if d.get("state") is not None and d["state"] not in DRIFT_STATES:      # None: saved before 1.4
+            problems.append(f"drift state '{d['state']}' is not allowed")
+        if d.get("departed_at") is not None and parse_ts(d["departed_at"]) is None:
+            problems.append(f"departed_at for '{d.get('dimension')}' is not a UTC timestamp")
         if d.get("drift_score") is not None and not _share(d["drift_score"]):
             problems.append(f"drift_score for '{d.get('dimension')}' must be between 0 and 1 or null")
 

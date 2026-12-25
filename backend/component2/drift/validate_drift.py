@@ -22,6 +22,8 @@ Experiments (the truth is known in every window because we choose what goes in i
 
 Methods (all judge the same windows)
   ours        : detect_drift.score_dimension (short names + MiniLM meaning); drift if score >= 0.20
+                NOTE: this tests the drift SCORE only, not the state (detect_drift.judge_decision). For the
+                state a mix of planned and other options is not drift, so the truth of E1 / E2 does not fit it.
   ours_no_sem : ablation - our short names only, MiniLM switched off
   exact       : the plan's words must appear literally in the text
   fuzzy       : plan vs each mentioned name by string similarity (difflib ratio >= 0.80)

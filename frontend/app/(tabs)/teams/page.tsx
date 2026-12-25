@@ -19,6 +19,11 @@ const SEVERITY_TEXT: Record<string, string> = {
   unknown: "Not enough evidence", no_plan: "No plan yet",
 }
 
+const STATE_TEXT: Record<string, string> = {
+  followed: "Plan followed", extended: "Plan extended", replaced: "Plan replaced",
+  no_evidence: "Not enough evidence", no_plan: "No plan yet",
+}
+
 function TeamRow({ t, open, onOpen }: { t: Team; open: boolean; onOpen: () => void }) {
   return (
     <li>
@@ -29,7 +34,7 @@ function TeamRow({ t, open, onOpen }: { t: Team; open: boolean; onOpen: () => vo
           <Pill tone={t.is_research ? "research" : "neutral"}>{t.is_research ? "Research" : ROLE_LABEL[t.my_role]}</Pill>
         </div>
         <p className="mt-1 text-xs text-muted">
-          {SEVERITY_TEXT[t.drift_severity ?? "unknown"] ?? t.drift_severity} · {t.activities ?? 0} activities
+          {STATE_TEXT[t.drift_state ?? ""] ?? SEVERITY_TEXT[t.drift_severity ?? "unknown"] ?? t.drift_severity} · {t.activities ?? 0} activities
           {!t.is_research && <> · {t.members ?? 0} members · synced {shortDate(t.last_synced)}</>}
         </p>
       </button>

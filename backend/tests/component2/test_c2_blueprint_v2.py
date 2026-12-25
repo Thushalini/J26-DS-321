@@ -20,7 +20,7 @@ FULL = {
 
 
 def test_contract_version_and_v1_output_unchanged():
-    assert contract.CONTRACT_VERSION == "1.3"
+    assert contract.CONTRACT_VERSION == "1.4"
     v2 = bp.clean_blueprint_v2(FULL)
     v1 = contract.clean_blueprint(FULL)
     assert {k: v2[k] for k in ("plan", "parts", "ignore")} == v1       # v1 part is exactly what it was

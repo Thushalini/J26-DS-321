@@ -13,6 +13,7 @@ from component2.config import STAGES
 
 LAGGING_SHARE = 0.05          # a stage with < 5% of recent work is "lagging" (agree with C4)
 TREND_WEEKS = 12              # how many recent weeks of role history to return
+STATE_ORDER = ["replaced", "extended", "followed", "no_evidence", "no_plan"]    # worst first
 SEVERITY_ORDER = ["none", "minor", "moderate", "significant"]
 
 
@@ -82,15 +83,19 @@ def _worst(rows):
 def drift(conn, team_id):
     """Latest drift result per dimension, plus the worst severity overall.
     Multi-model projects also get `parts` (each part's own three results); the top-level dimensions
-    are then the worst of the project and its parts, so C3 / C4 still read one result per decision."""
-    rows = conn.execute("SELECT window_end, dimension, planned, seen_top, drift_score, severity, explanation "
-                        "FROM drift_results WHERE team_id = ? ORDER BY window_end", (team_id,)).fetchall()
+    are then the worst of the project and its parts, so C3 / C4 still read one result per decision.
+    `overall_state` is the worst state of all of them, including every part (None = saved before 1.4)."""
+    cur = conn.execute("SELECT * FROM drift_results WHERE team_id = ? ORDER BY window_end", (team_id,))
+    columns = [c[0] for c in cur.description]
     latest = {}
-    for window_end, dim, planned, seen_top, score, severity, why in rows:
-        part, _, name = dim.rpartition(PART_SEPARATOR)
-        latest[dim] = {"dimension": name, "part": part or None, "planned": planned, "seen_top": seen_top,
-                       "drift_score": score, "severity": severity, "explanation": why,
-                       "window_end": window_end}
+    for values in cur.fetchall():
+        r = dict(zip(columns, values))
+        part, _, name = r["dimension"].rpartition(PART_SEPARATOR)
+        latest[r["dimension"]] = {
+            "dimension": name, "part": part or None,
+            **{k: r[k] for k in ("planned", "seen_top", "drift_score", "severity", "explanation", "window_end")},
+            # .get: a database no newer code has opened yet does not have these three columns
+            "state": r.get("state"), "departed_at": r.get("departed_at"), "state_reason": r.get("state_reason")}
     # parts deleted from the plan leave old rows behind: only use rows from the newest analysis
     newest = max((d["window_end"] for d in latest.values()), default=None)
     current = [d for d in latest.values() if d["window_end"] == newest or d["part"] is None]
@@ -105,7 +110,9 @@ def drift(conn, team_id):
             dimensions.append(_worst(sorted(candidates, key=lambda d: d["part"] is not None)))
     graded = [d["severity"] for d in dimensions if d["severity"] in SEVERITY_ORDER]
     overall = max(graded, key=SEVERITY_ORDER.index) if graded else "unknown"
-    return {"overall_severity": overall, "dimensions": dimensions,
+    states = {d["state"] for d in current}
+    return {"overall_severity": overall, "overall_state": next((s for s in STATE_ORDER if s in states), None),
+            "dimensions": dimensions,
             "parts": [{"part": p, "dimensions": dims} for p, dims in parts.items()]}
 
 

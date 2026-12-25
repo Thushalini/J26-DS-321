@@ -16,19 +16,22 @@ answer, and the detector is scored against their (agreed) labels - same workflow
           data/labelling/drift_windows/item_NNN.txt (the window's texts to read)
      Each rater fills, per row:
        drift       yes | no | no_evidence  (did the team's work move AWAY from the planned value?)
-       severity    none | minor | moderate | significant   (roughly: <20%, 20-40%, 40-60%, >60% off plan)
+       severity    optional and not scored: none | minor | moderate | significant
        changed_to  what they moved to (e.g. xgboost), empty if no drift
-     Mentions that only compare with / remove another option do NOT count as drift.
+     Mentions that only compare with / remove another option do NOT count as drift, and neither do
+     extra models or metrics next to the planned one.
   2. python -m component2.drift.drift_labelling score
        -> Cohen's Kappa between raters, data/labelling/drift_to_resolve.csv for disagreements
           (fill 'final', save as drift_resolved.csv, run again), then the detector vs the gold
-          labels: confusion matrix, precision / recall / F1, every FP and FN
+          labels, once for the drift score (yes = severity minor or worse) and once for the state
+          (yes = replaced, no = followed / extended): confusion matrix, precision / recall / F1, every FP and FN
           -> data/results/drift_human_results.csv
 """
 import argparse
 import csv
 import json
 import random
+from collections import Counter
 from datetime import timedelta
 
 from sklearn.metrics import cohen_kappa_score
@@ -36,10 +39,10 @@ from sklearn.metrics import cohen_kappa_score
 from component2.api.contract import clean_blueprint
 from component2.config import BLUEPRINT_DIR, LABEL_DIR
 from component2.db import connect
-from component2.drift.detect_drift import (DIMENSIONS, off_plan_terms, parse_ts, score_dimension,
-                                           texts_of)
-from component2.drift.evaluate_drift import RESULTS_DIR
+from component2.drift.detect_drift import (DIMENSIONS, judge_decision, off_plan_terms, parse_ts,
+                                           read_evidence, score_dimension, texts_of)
 from component2.drift.mentions import count_mentions
+from component2.drift.evaluate_drift import RESULTS_DIR
 from component2.labelling.load_ratings import kappa_meaning, read_csv_any_encoding
 from component2.research_teams import research_team_ids
 
@@ -156,16 +159,20 @@ def read_rater(name):
 
 
 def predict(conn, item):
-    """The detector on exactly this window."""
+    """Both methods on exactly this window: {"score" / "state": (drift, named)} and the details to save."""
     rows = conn.execute("SELECT ts, text, source, meta FROM activities WHERE team_id = ? AND ts >= ? AND ts <= ? "
                         "ORDER BY ts", (item["team_id"], item["window_start"], item["window_end"])).fetchall()
     dim, planned = item["dimension"], item["planned"] or None
     seen = count_mentions(texts_of(rows))[dim]
     score, sev, _, why = score_dimension(dim, planned, seen)
     off = off_plan_terms(dim, planned, seen) if score is not None else {}
-    named = max(off, key=off.get) if off else ""
-    drift = "no_evidence" if score is None else ("yes" if sev != "none" else "no")
-    return drift, score, sev, named, why
+    v = judge_decision(dim, planned, read_evidence(rows))
+    return ({"score": ("no_evidence" if score is None else ("yes" if sev != "none" else "no"),
+                       max(off, key=off.get) if off else ""),
+             "state": ({"replaced": "yes", "followed": "no", "extended": "no"}.get(v["state"], "no_evidence"),
+                       v["changed_to"] or "")},
+            {"drift_score": score, "severity": sev, "score_explanation": why,
+             "state": v["state"], "state_reason": v["state_reason"]})
 
 
 def score():
@@ -199,32 +206,41 @@ def score():
     conn = connect()
     rows = []
     for i, g in gold.items():
-        drift, sc, sev, named, why = predict(conn, g)
-        rows.append({"item_no": i, "team_id": g["team_id"], "window_end": g["window_end"], "dimension": g["dimension"],
-                     "planned": g["planned"], "gold_drift": g["drift"], "gold_changed_to": g["changed_to"],
-                     "pred_drift": drift, "pred_score": sc, "pred_severity": sev, "pred_named": named,
-                     "outcome": outcome(g["drift"], drift), "explanation": why})
+        predictions, details = predict(conn, g)
+        row = {"item_no": i, "team_id": g["team_id"], "window_end": g["window_end"], "dimension": g["dimension"],
+               "planned": g["planned"], "gold_drift": g["drift"], "gold_changed_to": g["changed_to"]}
+        for method, (drift, named) in predictions.items():
+            row.update({f"{method}_drift": drift, f"{method}_named": named,
+                        f"{method}_outcome": outcome(g["drift"], drift)})
+        rows.append({**row, **details})
+    for method in ("score", "state"):
+        report(rows, method)
 
-    graded = [r for r in rows if r["gold_drift"] != "no_evidence"]
-    c = {o: sum(r["outcome"] == o for r in graded) for o in ("TP", "FP", "FN", "TN")}
-    tp, fp, fn, tn = c["TP"], c["FP"], c["FN"], c["TN"]
-    print(f"\nDetector vs gold ({len(graded)} items where the raters saw evidence; "
-          f"{len(rows) - len(graded)} gold 'no_evidence' items left out):")
-    print(f"  confusion: TP {tp}  FP {fp}  FN {fn}  TN {tn}")
-    if graded:
-        print(f"  accuracy {(tp + tn) / len(graded):.2f}  precision {tp / (tp + fp) if tp + fp else float('nan'):.2f}  "
-              f"recall {tp / (tp + fn) if tp + fn else float('nan'):.2f}  F1 {2 * tp / (2 * tp + fp + fn) if tp + fp + fn else float('nan'):.2f}")
-    ident = [r for r in rows if r["outcome"] == "TP" and r["gold_changed_to"]]
-    if ident:
-        print(f"  identification: named the same new option as the raters in "
-              f"{sum(r['pred_named'] == r['gold_changed_to'] for r in ident)}/{len(ident)} true detections")
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out = RESULTS_DIR / "drift_human_results.csv"
     with open(out, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
-    print(f"Every item (filter outcome = FP / FN for the error analysis) -> {out}")
+    print(f"Every item (filter score_outcome / state_outcome = FP / FN for the error analysis) -> {out}")
+
+
+def report(rows, method):
+    """Prints one method's result. An item where the method gave no answer ('no_evidence') counts as 'no'."""
+    graded = [r for r in rows if r["gold_drift"] != "no_evidence"]
+    c = Counter(r[f"{method}_outcome"] for r in graded)
+    tp, fp, fn, tn = c["TP"], c["FP"], c["FN"], c["TN"]
+    print(f"\nDrift {method} vs gold ({len(graded)} items where the raters saw evidence; "
+          f"{len(rows) - len(graded)} gold 'no_evidence' items left out):")
+    print(f"  confusion: TP {tp}  FP {fp}  FN {fn}  TN {tn}   "
+          f"(no answer: {sum(r[f'{method}_drift'] == 'no_evidence' for r in graded)}, counted as 'no')")
+    if graded:
+        print(f"  accuracy {(tp + tn) / len(graded):.2f}  precision {tp / (tp + fp) if tp + fp else float('nan'):.2f}  "
+              f"recall {tp / (tp + fn) if tp + fn else float('nan'):.2f}  F1 {2 * tp / (2 * tp + fp + fn) if tp + fp + fn else float('nan'):.2f}")
+    ident = [r for r in graded if r[f"{method}_outcome"] == "TP" and r["gold_changed_to"]]
+    if ident:
+        print(f"  identification: named the same new option as the raters in "
+              f"{sum(r[f'{method}_named'] == r['gold_changed_to'] for r in ident)}/{len(ident)} true detections")
 
 
 def outcome(gold, pred):
