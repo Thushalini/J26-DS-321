@@ -70,3 +70,33 @@
 }
 .segmentOn { background: var(--text-primary); border-color: var(--text-primary); color: var(--surface-1); font-weight: 600; }
 .segment:focus-visible, .segmentOn:focus-visible { outline: 2px solid #2a78d6; outline-offset: 2px; }
+
+/* Stage progress card */
+.draft { margin-left: 8px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-0); color: var(--text-secondary); font-size: 0.72rem; font-weight: 500; vertical-align: middle; }
+.overall { margin: 0 0 8px; font-size: 0.9rem; color: var(--text-secondary); }
+.stageRow { border-top: 1px solid var(--border); padding: 10px 0; }
+.stageRow summary { cursor: pointer; list-style: none; border-radius: 6px; }
+.stageRow summary::-webkit-details-marker { display: none; }
+.stageRow summary:focus-visible { outline: 2px solid #2a78d6; outline-offset: 3px; }
+.stageHead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; font-size: 0.9rem; }
+.stageName { font-weight: 600; }
+.stageName::before { content: "▸"; display: inline-block; width: 1.1em; color: var(--text-muted); }
+.stageRow[open] .stageName::before { content: "▾"; }
+.stageValue { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.track { display: block; height: 8px; margin-top: 6px; border-radius: 4px; background: #dbe8f8; overflow: hidden; }
+.fill { display: block; height: 100%; border-radius: 0 4px 4px 0; background: #2a78d6; }
+.taskGroup { margin: 12px 0 4px; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); }
+.taskList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.taskItem { display: flex; gap: 8px; font-size: 0.86rem; }
+.taskIcon { flex: none; width: 1.1em; text-align: center; font-weight: 600; }
+.taskBody { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.taskWhy { color: var(--text-muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+.taskActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.taskActions button { font: inherit; font-size: 0.78rem; padding: 4px 10px; border-radius: 999px; cursor: pointer; border: 1px solid var(--border); background: var(--surface-0); color: var(--text-primary); }
+.taskActions button:disabled { opacity: 0.5; cursor: wait; }
+.taskActions button:focus-visible { outline: 2px solid #2a78d6; outline-offset: 2px; }
+.addTask { margin: 8px 0 0; }
+.taskForm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.taskForm input { flex: 1 1 220px; min-width: 0; max-width: 420px; font: inherit; font-size: 0.86rem; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+.taskForm input:focus-visible { outline: 2px solid #2a78d6; outline-offset: 1px; }
+.taskForm .error { flex-basis: 100%; margin: 0; font-size: 0.8rem; }

@@ -5,23 +5,30 @@ import { useMemo } from "react";
 import PlotlyChart from "./PlotlyChart";
 import MemberName from "./MemberName";
 import RolesCard from "./RolesCard";
+import StageProgressCard from "./StageProgressCard";
 import styles from "./c2.module.css";
 import {
   SEVERITY_STYLE,
   STAGE_LABEL,
+  STATE_STYLE,
   roleHistoryText,
   stageBreakdownChart,
 } from "./charts";
-import type { DriftDimension, Severity, Summary } from "./types";
+import type { DriftDimension, DriftState, Severity, Summary } from "./types";
 
 function SeverityBadge({
   severity,
+  state,
   big = false,
 }: {
   severity: Severity;
+  state?: DriftState | null;
   big?: boolean;
 }) {
-  const s = SEVERITY_STYLE[severity] ?? SEVERITY_STYLE.unknown;
+  const s =
+    (state && STATE_STYLE[state]) ??
+    SEVERITY_STYLE[severity] ??
+    SEVERITY_STYLE.unknown;
   return (
     <span className={`${styles.badge} ${big ? styles.heroBadge : ""}`}>
       <span
@@ -42,7 +49,7 @@ function DriftList({ dimensions }: { dimensions: DriftDimension[] }) {
         <li key={d.dimension} className={styles.driftItem}>
           <div className={styles.driftHead}>
             <span className={styles.dimName}>{d.dimension}</span>
-            <SeverityBadge severity={d.severity} />
+            <SeverityBadge severity={d.severity} state={d.state} />
           </div>
           <p className={styles.planLine}>
             {d.part && (
@@ -55,10 +62,18 @@ function DriftList({ dimensions }: { dimensions: DriftDimension[] }) {
             {d.drift_score !== null && (
               <>
                 {" "}
-                · Drift score: <strong>{d.drift_score.toFixed(2)}</strong>
+                · Drift score: <strong>{d.drift_score.toFixed(2)}</strong> (
+                {d.severity})
+              </>
+            )}
+            {d.departed_at && (
+              <>
+                {" "}
+                · Changed on: <strong>{d.departed_at.slice(0, 10)}</strong>
               </>
             )}
           </p>
+          {d.state_reason && <p className={styles.why}>{d.state_reason}</p>}
           <p className={styles.why}>{d.explanation}</p>
         </li>
       ))}
@@ -80,6 +95,7 @@ export default function Dashboard({
   version?: number;
 }) {
   const mode = "light"; // the app shell is light; charts.ts also supports "dark" if the app adds it
+  // Only used by the hidden "Where the team's work went" chart below; kept so the chart can be shown again
   const stageChart = useMemo(
     () =>
       stageBreakdownChart(
@@ -101,8 +117,22 @@ export default function Dashboard({
           Is the team still working on the planned target, algorithm and metric?
         </p>
         <div className={styles.hero}>
-          <SeverityBadge severity={summary.drift.overall_severity} big />
+          <SeverityBadge
+            severity={summary.drift.overall_severity}
+            state={summary.drift.overall_state}
+            big
+          />
         </div>
+        {summary.drift.dimensions.length > 0 && (
+          <p className={styles.why}>
+            {summary.drift.overall_state
+              ? "The label says whether the team left its plan."
+              : "This team was last analysed before plan labels (followed, extended, replaced) were added, so the label shows the drift score's level."}{" "}
+            The drift score is the share of mentions that are not the planned
+            value, so it also rises when a team compares models or reports extra
+            metrics.
+          </p>
+        )}
         {parts.length > 0 && (
           <p className={styles.why}>
             This project has {parts.length} parts, each with its own plan.
@@ -127,6 +157,9 @@ export default function Dashboard({
         </section>
       ))}
 
+      <StageProgressCard teamId={summary.team_id} version={version} />
+
+      {/* HIDDEN: the "Where the team's work went" chart. To show it again, delete this line and the "END HIDDEN" line below.
       <section className={styles.card} aria-labelledby="stage-title">
         <h2 id="stage-title" className={styles.cardTitle}>
           Where the team&apos;s work went
@@ -142,6 +175,7 @@ export default function Dashboard({
           ariaLabel="Bar chart of work share per lifecycle stage"
         />
       </section>
+      END HIDDEN */}
 
       <RolesCard teamId={summary.team_id} names={names} version={version} />
 

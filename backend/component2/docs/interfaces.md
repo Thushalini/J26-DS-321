@@ -109,7 +109,7 @@ prints the cleaned blueprint and why something was dropped). Blueprint **files**
 ```json
 {
   "component": "C2",
-  "version": "1.1",
+  "version": "1.4",
   "team_id": "team-42",
   "generated_at": "2026-10-21T09:00:00Z",
   "window": {"start": "2026-09-21T09:00:00Z", "end": "2026-10-21T08:12:00Z"},
@@ -118,9 +118,11 @@ prints the cleaned blueprint and why something was dropped). Blueprint **files**
                       "deployment_mlops": 0.03, "documentation": 0.05},
   "lagging_stages": ["deployment_mlops"],
   "drift": {
-    "overall_severity": "moderate",
+    "overall_severity": "significant", "overall_state": "replaced",
     "dimensions": [{"dimension": "algorithm", "planned": "random forest", "seen_top": "xgboost",
-                    "drift_score": 0.45, "severity": "moderate", "explanation": "...",
+                    "state": "replaced", "departed_at": "2026-10-09T14:03:00Z",
+                    "state_reason": "...",
+                    "drift_score": 0.85, "severity": "significant", "explanation": "...",
                     "window_end": "2026-10-21T08:12:00Z", "part": null}],
     "parts": []
   },
@@ -135,6 +137,11 @@ prints the cleaned blueprint and why something was dropped). Blueprint **files**
 |---|---|
 | `stage_breakdown` | share (0–1) of recent commits + notebook cells per stage; exactly the 7 stages |
 | `lagging_stages` | stages with < 5 % of recent work (provisional limit, agreed with C4) |
+| `drift.dimensions[].state` | `followed` (only the planned value is used), `extended` (planned value plus others: the team did not leave its plan), `replaced` (planned value gone, and 3 or more commits since use only others; a target must have been seen before), `no_evidence`, `no_plan`; `null` = saved before 1.4 |
+| `drift.dimensions[].departed_at` | `replaced` only: the first commit after the last use of the planned value; otherwise `null` |
+| `drift.dimensions[].state_reason` | one line that explains the state (`explanation` still explains the score) |
+| `drift.overall_state` | worst state of the project and all its parts: `replaced`, `extended`, `followed`, `no_evidence`, `no_plan`; `null` = saved before 1.4 |
+| `drift.dimensions[].drift_score` | share of mentions that are not the planned value, 0–1, **unchanged in 1.4**. It also goes up when a team compares baselines or reports extra metrics; use `state` to see whether the team left its plan |
 | `drift.dimensions[].severity` | `none` < 0.20 ≤ `minor` < 0.40 ≤ `moderate` < 0.60 ≤ `significant`; or `no_plan`, `no_evidence` (then `drift_score` is `null`) |
 | `drift.overall_severity` | worst graded severity, or `unknown` if none is graded |
 | `drift.dimensions[].part` | `null` = the project plan; otherwise the part this (worst) result comes from |
@@ -146,7 +153,7 @@ prints the cleaned blueprint and why something was dropped). Blueprint **files**
 ### O2 `drift_results` table (read directly by C3)
 
 `team_id, window_end, dimension (target|algorithm|metric), planned, seen_top, drift_score (0–1 or NULL),
-severity, explanation`, primary key `(team_id, window_end, dimension)`. A part's rows use
+severity, explanation, state, departed_at, state_reason`, primary key `(team_id, window_end, dimension)`. A part's rows use
 `dimension = "<part name>::<target|algorithm|metric>"`. C3 takes the latest window per dimension and uses
 the largest score as its single `drift_severity_score` (so, for a multi-model project, the worst part).
 
@@ -158,6 +165,20 @@ Per member: `code_items`, `chat_items`, `combined_mix`, `code_mix`, `chat_mix` (
 ### O4 `GET /c2/teams/{id}/stages/daily?days=30`
 
 `[{"date": "2026-10-20", "data_cleaning": 3, ..., "documentation": 0, "other": 1}, ...]`
+
+### Stage progress (app only, not part of the contract with C3 / C4)
+
+`GET /app/teams/{id}/behavior/progress`: per stage, checklist tasks done / tasks that apply, over the whole project, with
+the evidence for each task. `PUT .../progress/{task_id}` with `{"mark": "done" | "not_done" | "not_applicable" | null}`
+saves the team's own answer (`stage_task_marks` table), which wins over the automatic result. The checklist is a **draft**
+(`component2/progress/checklist.py`). `stage_breakdown` in O1 is still the share of recent **work** and is unchanged; only its
+chart is hidden on the Behavior page.
+
+Teams can add their own tasks to a stage, but not new stages (`stage_custom_tasks` table, up to 10 per stage, 80 characters):
+`POST .../progress/custom-tasks` with `{"stage", "label"}`, `PUT .../custom-tasks/{task_id}` with `{"label"?, "done"?}` and
+`DELETE .../custom-tasks/{task_id}`. Only the team lead and members can do this, and only for their own team. These tasks are
+ticked by hand and reported apart (`custom`, `custom_tasks`); they **never change `percent`**, so it stays comparable between
+teams. Examiners see "Team task" instead of the name.
 
 ## 4. When data is missing, invalid or delayed
 

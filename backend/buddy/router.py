@@ -21,13 +21,16 @@
   GET|POST /app/teams/{id}/chat          team chat: lead + members only (research teams: the simulated chat, read-only)
   GET  /app/teams/{id}/behavior/summary  Component 2 summary, after the access check
   GET  /app/teams/{id}/behavior/roles    Component 2 role windows, after the access check
+  GET  /app/teams/{id}/behavior/progress            checklist progress per lifecycle stage (whole project)
+  PUT  /app/teams/{id}/behavior/progress/{task_id}  lead / member: done, not done, doesn't apply, or back to automatic
   POST /app/feedback   GET /app/feedback   GET /app/feedback.csv
 """
 import csv
 import io
 import json
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -38,6 +41,7 @@ from component2.api.contract import clean_blueprint, clean_plan
 from component2.classify.keyword_baseline import classify
 from component2.config import BLUEPRINT_DIR
 from component2.db import save_activities, save_labels
+from component2.progress import stage_progress
 try:
     from component1.hook import merge_chat, run_in_background
 except Exception as e:                      # Component 1 must never stop the app from starting
@@ -55,7 +59,7 @@ from buddy.access import (PANEL_ROLE, anonymous_team_name, is_anonymised, member
 from buddy.auth import (ROLES, check_password, check_reset, current_token, current_user, end_other_sessions,
                         end_session, get_conn, hash_password, public_user, send_reset_code, staff_code_ok,
                         start_reset, start_session)
-from buddy.store import TS_FORMAT, new_id, now, one_as_dict, rows_as_dicts
+from buddy.store import new_id, now, one_as_dict, rows_as_dicts
 
 router = APIRouter(prefix="/app", tags=["Buddy.ds app (accounts, teams, chat, feedback)"])
 
@@ -279,6 +283,7 @@ def list_teams(user=Depends(current_user), conn=Depends(get_conn)):
         row["members"] = members.get(t["team_id"], 0)
         d = service.drift(conn, t["team_id"])
         row["drift_severity"] = d["overall_severity"]
+        row["drift_state"] = d["overall_state"]
         out.append(row)
     return out
 
@@ -682,6 +687,93 @@ def behavior_roles(team_id: str, window: str = Query("7d", pattern="^(3d|7d|30d|
     t, _ = team_access(conn, user, team_id)
     _has_data(conn, team_id)
     return service.member_roles(conn, team_id, window, roster=_roster(conn, t))
+
+
+class TaskMark(BaseModel):
+    mark: Literal["done", "not_done", "not_applicable"] | None = None      # None = back to the automatic result
+
+
+def _progress_out(conn, t, my_role):
+    team_id = t["team_id"]
+    if t["is_research"]:                                # their plan is only guessed from early work, so it is no evidence
+        blueprint = None
+    else:
+        blueprint = sync.blueprint_plan(conn, team_id)
+    out = stage_progress.team_progress(conn, team_id, blueprint)
+    if out is None:
+        raise HTTPException(404, "No repository activity yet - sync the repository to see the stage progress.")
+    out["editable"] = my_role in ("lead", "member") and not t["is_research"]
+    if t["is_research"] or is_anonymised(t, my_role):   # file names can contain names or student numbers
+        for stage in out["stages"]:
+            for task in stage["tasks"]:
+                if task["evidence"]:
+                    task["evidence"]["file"] = None
+                    if task["evidence"]["kind"] == "path" or not t["is_research"]:
+                        task["evidence"]["found"] = None
+    if is_anonymised(t, my_role):                       # the team typed these names, so they can identify people
+        for stage in out["stages"]:
+            for task in stage["custom_tasks"]:
+                task["label"] = "Team task"
+    return out
+
+
+@router.get("/teams/{team_id}/behavior/progress")
+def behavior_progress(team_id: str, user=Depends(current_user), conn=Depends(get_conn)):
+    t, my_role = team_access(conn, user, team_id)
+    return _progress_out(conn, t, my_role)
+
+
+@router.put("/teams/{team_id}/behavior/progress/{task_id}")
+def mark_stage_task(team_id: str, task_id: str, body: TaskMark, user=Depends(current_user), conn=Depends(get_conn)):
+    t, my_role = team_access(conn, user, team_id)
+    require_live(t, "change the stage progress")
+    require(my_role, ("lead", "member"), "change the stage progress")
+    if task_id not in stage_progress.TASK_IDS:
+        raise HTTPException(404, "This task is not on the checklist.")
+    stage_progress.save_mark(conn, team_id, task_id, body.mark, user["user_id"])
+    return _progress_out(conn, t, my_role)
+
+
+class CustomTaskIn(BaseModel):
+    stage: str
+    label: str = Field(max_length=400)                  # the real limit is checked after extra spaces are removed
+
+
+class CustomTaskEdit(BaseModel):
+    label: str | None = Field(None, max_length=400)
+    done: bool | None = None
+
+
+def _change_custom_task(conn, user, team_id, change):
+    """Runs change() for the team lead or a member and returns the updated card."""
+    t, my_role = team_access(conn, user, team_id)
+    require_live(t, "change the stage progress")
+    require(my_role, ("lead", "member"), "change the stage progress")
+    try:
+        change()
+    except LookupError:
+        raise HTTPException(404, "This task is no longer on your team's list.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _progress_out(conn, t, my_role)
+
+
+@router.post("/teams/{team_id}/behavior/progress/custom-tasks")
+def add_custom_task(team_id: str, body: CustomTaskIn, user=Depends(current_user), conn=Depends(get_conn)):
+    return _change_custom_task(conn, user, team_id, lambda: stage_progress.add_custom_task(
+        conn, team_id, body.stage, body.label, user["user_id"]))
+
+
+@router.put("/teams/{team_id}/behavior/progress/custom-tasks/{task_id}")
+def edit_custom_task(team_id: str, task_id: str, body: CustomTaskEdit, user=Depends(current_user),
+                     conn=Depends(get_conn)):
+    return _change_custom_task(conn, user, team_id, lambda: stage_progress.update_custom_task(
+        conn, team_id, task_id, user["user_id"], body.label, body.done))
+
+
+@router.delete("/teams/{team_id}/behavior/progress/custom-tasks/{task_id}")
+def delete_custom_task(team_id: str, task_id: str, user=Depends(current_user), conn=Depends(get_conn)):
+    return _change_custom_task(conn, user, team_id, lambda: stage_progress.delete_custom_task(conn, team_id, task_id))
 
 
 # ---------- Feedback (for the supervisor / team evaluation) ----------

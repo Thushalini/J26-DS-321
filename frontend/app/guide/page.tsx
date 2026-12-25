@@ -41,7 +41,7 @@ const FLOWS: Record<string, { who: string; goal: string; steps: Step[] }> = {
       { title: "Get added by your teams", where: "Teams → My supervisor code", text: "Give the code to your students; they add you to their team. You can make a new code anytime; teams already added stay." },
       { title: "My groups", where: "Teams", text: "Every group you supervise with a status dot (red needs attention, yellow going fine, green doing well). The ⋯ menu renames a group, sets its status or removes it to Past groups." },
       { title: "Panel review", where: "Teams → Panel review", text: "Reviewing another team? Enter its join code to view its analytics, one team at a time. Entering the next code closes the previous one." },
-      { title: "Drill into a team", where: "Behavior tab", text: "Plan drift (target / algorithm / metric) with a one-line reason, work share per stage with lagging stages, and each member's roles." },
+      { title: "Drill into a team", where: "Behavior tab", text: "Plan drift (target / algorithm / metric) with a one-line reason, checklist progress per lifecycle stage, and each member's roles." },
       { title: "Read feedback", where: "Feedback (header)", text: "Feedback from your teams (students stay anonymous) and your own, with average ratings." },
     ],
   },
